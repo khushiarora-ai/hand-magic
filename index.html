@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Magic Hand Playground</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: linear-gradient(180deg, #1a0a2e 0%, #16213e 100%);
+    overflow: hidden;
+    font-family: 'Comic Sans MS', 'Trebuchet MS', sans-serif;
+  }
+  #container { position: relative; width: 100vw; height: 100vh; }
+  video, canvas {
+    position: absolute; top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+  }
+  #hud {
+    position: absolute; top: 16px; left: 16px; z-index: 10;
+    color: #fff; font-size: 14px; line-height: 1.7; font-weight: bold;
+    text-shadow: 0 0 8px rgba(255,255,255,0.5);
+    background: rgba(0,0,0,0.35); padding: 12px 18px;
+    border-radius: 16px; backdrop-filter: blur(3px);
+  }
+  #bigMsg {
+    position: absolute; top: 44%; left: 50%;
+    transform: translate(-50%, -50%) scale(0.7) rotate(-4deg);
+    z-index: 20; font-size: 54px; font-weight: 900;
+    color: #fff; text-shadow: 0 0 20px currentColor, 0 0 40px currentColor;
+    opacity: 0; transition: opacity 0.3s ease, transform 0.3s ease;
+    pointer-events: none; text-align: center; white-space: nowrap;
+  }
+  #bigMsg.show { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(-2deg); }
+  #status {
+    position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+    color: #ddd; font-size: 13px; z-index: 10;
+    background: rgba(0,0,0,0.4); padding: 6px 14px; border-radius: 20px;
+  }
+  #controls {
+    position: absolute; bottom: 16px; right: 16px; z-index: 10;
+    display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: 360px;
+  }
+  button {
+    background: linear-gradient(135deg, #FF6EC7, #B388FF);
+    color: #fff; border: none; font-weight: bold;
+    padding: 10px 16px; border-radius: 30px; font-size: 12px;
+    cursor: pointer; font-family: inherit;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+  }
+  button:hover { transform: scale(1.05); }
+  button.active { background: linear-gradient(135deg, #00E5FF, #7CFC00); color: #000; }
+  #scoreHud {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    z-index: 10; color: #fff; font-size: 20px; font-weight: 900;
+    background: rgba(0,0,0,0.5); padding: 10px 24px; border-radius: 30px;
+    display: none; text-shadow: 0 0 8px #FFD700;
+  }
+  #tip {
+    position: absolute; top: 16px; right: 16px; z-index: 10;
+    color: #ffe6f9; font-size: 11px; font-weight: bold;
+    background: rgba(0,0,0,0.4); padding: 10px 16px;
+    border-radius: 14px; max-width: 240px; line-height: 1.7;
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+  <div id="hud">
+    🖐️ Hands: <span id="handCount">0</span><br>
+    <span id="gesture" style="font-size:12px; opacity:0.85;">-</span>
+  </div>
+  <div id="scoreHud">⭐ <span id="score">0</span> &nbsp;|&nbsp; ⏱ <span id="timeLeft">30</span>s</div>
+  <div id="tip">
+    ✨ Your buddy follows your finger &amp; leaves a rainbow trail<br>
+    ☝️ Point = draw with color<br>
+    ✊ Fist near a ball = grab, open hand = throw!<br>
+    🙌 Bring both hands apart = stretchy energy beam (pull too far = SNAP!)<br>
+    👏 Clap fast = shockwave blast<br>
+    ✌️ Peace = confetti · 👍 Thumbs up = fireworks<br>
+    ⚡ Try the Reaction Test — tap the glowing orb fast!
+  </div>
+  <div id="controls">
+    <button id="starBtn">Catch the Stars!</button>
+    <button id="balloonBtn">Balloon Pop!</button>
+    <button id="reactionBtn">Reaction Test!</button>
+    <button id="resetBtn">Clear</button>
+  </div>
+  <div id="bigMsg"></div>
+  <div id="status">Loading magic...</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+<script>
+const videoEl = document.getElementById('video');
+const canvasEl = document.getElementById('canvas');
+const ctx = canvasEl.getContext('2d');
+const statusEl = document.getElementById('status');
+const handCountEl = document.getElementById('handCount');
+const gestureEl = document.getElementById('gesture');
+const bigMsgEl = document.getElementById('bigMsg');
+const resetBtn = document.getElementById('resetBtn');
+const starBtn = document.getElementById('starBtn');
+const balloonBtn = document.getElementById('balloonBtn');
+const reactionBtn = document.getElementById('reactionBtn');
+const scoreHud = document.getElementById('scoreHud');
+const scoreEl = document.getElementById('score');
+const timeLeftEl = document.getElementById('timeLeft');
+
+function resize() { canvasEl.width = window.innerWidth; canvasEl.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+const RAINBOW = ['#FF6EC7','#FF9955','#FFD700','#7CFC00','#00E5FF','#B388FF'];
+const FINGER_COLORS = ['#FF6EC7', '#7CFC00', '#FFD700', '#00E5FF', '#B388FF'];
+const FINGER_CONNECTIONS = [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]];
+
+function distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y, (a.z||0) - (b.z||0)); }
+function distPx(x1,y1,x2,y2){ return Math.hypot(x2-x1, y2-y1); }
+
+// ---------------- particles ----------------
+let particles = [];
+function addParticle(x, y, color, opts = {}) {
+  particles.push({
+    x, y,
+    vx: opts.vx !== undefined ? opts.vx : (Math.random() - 0.5) * 2,
+    vy: opts.vy !== undefined ? opts.vy : (Math.random() - 0.5) * 2,
+    life: 1, decay: opts.decay || 0.025, color,
+    size: opts.size || (Math.random() * 5 + 3),
+    gravity: opts.gravity || 0,
+    shape: opts.shape || 'circle'
+  });
+  if (particles.length > 600) particles.splice(0, particles.length - 600);
+}
+function burst(x, y, colors, count, speedMult, opts = {}) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = (Math.random() * 3 + 1) * speedMult;
+    addParticle(x, y, colors[Math.floor(Math.random() * colors.length)], {
+      vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+      decay: opts.decay || 0.018, size: Math.random() * 6 + 3,
+      gravity: opts.gravity !== undefined ? opts.gravity : 0.06,
+      shape: opts.shape
+    });
+  }
+}
+function drawStar(x, y, r, color, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  for (let i = 0; i < 5; i++) {
+    ctx.lineTo(Math.cos((18 + i * 72) * Math.PI/180) * r, -Math.sin((18 + i * 72) * Math.PI/180) * r);
+    ctx.lineTo(Math.cos((54 + i * 72) * Math.PI/180) * r * 0.45, -Math.sin((54 + i * 72) * Math.PI/180) * r * 0.45);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+function updateAndDrawParticles() {
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += p.gravity; p.life -= p.decay; });
+  particles = particles.filter(p => p.life > 0);
+  particles.forEach(p => {
+    if (p.shape === 'star') {
+      drawStar(p.x, p.y, p.size * Math.max(p.life, 0.2) * 2, p.color, Math.max(p.life, 0));
+    } else {
+      ctx.beginPath();
+      ctx.globalAlpha = Math.max(p.life, 0);
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 10;
+      ctx.arc(p.x, p.y, p.size * Math.max(p.life, 0.2), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ---------------- companion buddy (follows primary hand's index tip) ----------------
+let buddy = { x: null, y: null, blinkTimer: 0 };
+function updateAndDrawBuddy(targetX, targetY) {
+  if (buddy.x === null) { buddy.x = targetX; buddy.y = targetY; }
+  buddy.x += (targetX - buddy.x) * 0.15;
+  buddy.y += (targetY - buddy.y) * 0.15 - Math.sin(Date.now() / 300) * 0.6;
+  buddy.blinkTimer++;
+  const bob = Math.sin(Date.now() / 300) * 6;
+  const bx = buddy.x, by = buddy.y - 46 + bob;
+
+  ctx.save();
+  ctx.shadowColor = '#B388FF';
+  ctx.shadowBlur = 20;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(bx - 16, by + 4, 15, 0, Math.PI * 2);
+  ctx.arc(bx + 16, by + 4, 15, 0, Math.PI * 2);
+  ctx.arc(bx, by - 8, 19, 0, Math.PI * 2);
+  ctx.arc(bx, by + 10, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const blink = (buddy.blinkTimer % 140 < 6);
+  ctx.fillStyle = '#3a2b5c';
+  if (blink) {
+    ctx.fillRect(bx - 12, by + 2, 8, 2);
+    ctx.fillRect(bx + 4, by + 2, 8, 2);
+  } else {
+    ctx.beginPath(); ctx.arc(bx - 8, by + 2, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(bx + 8, by + 2, 3, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.strokeStyle = '#FF6EC7';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(bx, by + 9, 5, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.stroke();
+  ctx.fillStyle = '#FFB6E6';
+  ctx.beginPath(); ctx.arc(bx - 13, by + 8, 2.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(bx + 13, by + 8, 2.5, 0, Math.PI * 2); ctx.fill();
+
+  if (Math.random() < 0.3) {
+    addParticle(bx + (Math.random()-0.5)*20, by + (Math.random()-0.5)*20, RAINBOW[Math.floor(Math.random()*RAINBOW.length)], { decay: 0.04, size: 2, vy: -0.3 });
+  }
+}
+
+// ---------------- always-on rainbow trail (only when hand is open/idle, not drawing/fisting) ----------------
+let trailColorIdx = 0, trailTimer = 0, lastTrailPos = null;
+function addTrail(x, y) {
+  trailTimer++;
+  if (trailTimer % 6 === 0) trailColorIdx = (trailColorIdx + 1) % RAINBOW.length;
+  if (lastTrailPos) {
+    const d = distPx(lastTrailPos.x, lastTrailPos.y, x, y);
+    if (d > 4) addParticle(x, y, RAINBOW[trailColorIdx], { decay: 0.035, size: 5, vx: 0, vy: 0 });
+  }
+  lastTrailPos = { x, y };
+}
+
+// ---------------- drawing strokes (point gesture) ----------------
+let strokes = [], currentStroke = null, drawColorIdx = 0, drawColorTimer = 0;
+function drawStrokes() {
+  strokes.forEach(stroke => {
+    if (stroke.length < 2) return;
+    for (let i = 1; i < stroke.length; i++) {
+      ctx.beginPath();
+      ctx.strokeStyle = stroke[i].color;
+      ctx.lineWidth = 6; ctx.lineCap = 'round';
+      ctx.shadowColor = stroke[i].color; ctx.shadowBlur = 14;
+      ctx.moveTo(stroke[i-1].x, stroke[i-1].y);
+      ctx.lineTo(stroke[i].x, stroke[i].y);
+      ctx.stroke();
+    }
+  });
+}
+
+// ---------------- throwable balls ----------------
+let balls = [];
+function spawnBalls(n) {
+  balls = [];
+  for (let i = 0; i < n; i++) {
+    balls.push({
+      x: 150 + Math.random() * (canvasEl.width - 300),
+      y: 100 + Math.random() * 200,
+      vx: 0, vy: 0,
+      radius: 26 + Math.random() * 12,
+      color: RAINBOW[i % RAINBOW.length],
+      held: false
+    });
+  }
+}
+spawnBalls(4);
+function updateAndDrawBalls() {
+  const gravity = 0.6, friction = 0.99;
+  balls.forEach(b => {
+    if (!b.held) {
+      b.vy += gravity; b.x += b.vx; b.y += b.vy; b.vx *= friction;
+      if (b.y + b.radius > canvasEl.height) { b.y = canvasEl.height - b.radius; b.vy *= -0.55; b.vx *= 0.8; }
+      if (b.x - b.radius < 0) { b.x = b.radius; b.vx *= -0.6; }
+      if (b.x + b.radius > canvasEl.width) { b.x = canvasEl.width - b.radius; b.vx *= -0.6; }
+    }
+    const grd = ctx.createRadialGradient(b.x - b.radius*0.3, b.y - b.radius*0.3, b.radius*0.1, b.x, b.y, b.radius);
+    grd.addColorStop(0, '#ffffff'); grd.addColorStop(0.25, b.color); grd.addColorStop(1, b.color);
+    ctx.beginPath();
+    ctx.fillStyle = grd;
+    ctx.shadowColor = b.color; ctx.shadowBlur = b.held ? 25 : 12;
+    ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+function impulseBallsFrom(x, y, power) {
+  balls.forEach(b => {
+    const d = distPx(x, y, b.x, b.y);
+    if (d < 260) {
+      const angle = Math.atan2(b.y - y, b.x - x);
+      const force = (1 - d / 260) * power;
+      b.vx += Math.cos(angle) * force;
+      b.vy += Math.sin(angle) * force - 4;
+      b.held = false;
+    }
+  });
+}
+
+// ---------------- star catch game ----------------
+let starGameActive = false, stars = [], starScore = 0, starTimeLeft = 30, starTimerHandle = null;
+const encourage = ['Yay!', 'Nice catch!', 'Woohoo!', 'Amazing!', 'Sparkly!', 'Great job!'];
+function spawnStar() {
+  stars.push({ x: 40 + Math.random() * (canvasEl.width - 80), y: -30, r: 18 + Math.random() * 10, vy: 2 + Math.random() * 2, rot: 0, color: RAINBOW[Math.floor(Math.random() * RAINBOW.length)] });
+}
+function startStarGame() {
+  stopBalloonGame();
+  starGameActive = true;
+  starScore = 0; starTimeLeft = 30; stars = [];
+  scoreEl.textContent = starScore; timeLeftEl.textContent = starTimeLeft;
+  scoreHud.style.display = 'block';
+  starBtn.textContent = 'Stop Game'; starBtn.classList.add('active');
+  clearInterval(starTimerHandle);
+  starTimerHandle = setInterval(() => {
+    starTimeLeft--; timeLeftEl.textContent = starTimeLeft;
+    if (starTimeLeft <= 0) endStarGame();
+  }, 1000);
+}
+function endStarGame() {
+  starGameActive = false;
+  clearInterval(starTimerHandle);
+  starBtn.textContent = 'Catch the Stars!'; starBtn.classList.remove('active');
+  showBigMsg('🌟 You got ' + starScore + '!', '#FFD700', 0);
+  setTimeout(() => { scoreHud.style.display = 'none'; }, 2500);
+}
+starBtn.addEventListener('click', () => { if (starGameActive) endStarGame(); else startStarGame(); });
+
+function updateAndDrawStars() {
+  if (starGameActive && Math.random() < 0.05) spawnStar();
+  stars.forEach(s => { s.y += s.vy; s.rot += 0.05; });
+  stars = stars.filter(s => s.y - s.r < canvasEl.height + 40);
+  stars.forEach(s => {
+    ctx.save();
+    ctx.translate(s.x, s.y); ctx.rotate(s.rot); ctx.translate(-s.x, -s.y);
+    drawStar(s.x, s.y, s.r, s.color, 1);
+    ctx.restore();
+  });
+}
+function tryCatchStars(x, y) {
+  if (!starGameActive) return;
+  stars = stars.filter(s => {
+    if (distPx(x, y, s.x, s.y) < s.r + 20) {
+      burst(s.x, s.y, [s.color, '#fff', '#FFD700'], 22, 2.5, { gravity: 0.08, shape: 'star' });
+      starScore += 10; scoreEl.textContent = starScore;
+      showBigMsg(encourage[Math.floor(Math.random()*encourage.length)], s.color, 500);
+      return false;
+    }
+    return true;
+  });
+}
+
+// ---------------- balloon pop ----------------
+let balloonGameActive = false, balloons = [];
+function spawnBalloon() {
+  balloons.push({ x: 40 + Math.random() * (canvasEl.width - 80), y: canvasEl.height + 40, r: 26 + Math.random() * 16, vy: -(1.2 + Math.random() * 1.6), wob: Math.random() * Math.PI * 2, color: RAINBOW[Math.floor(Math.random() * RAINBOW.length)] });
+}
+function startBalloonGame() {
+  endStarGame(); scoreHud.style.display = 'none';
+  balloonGameActive = true; balloons = [];
+  balloonBtn.textContent = 'Stop Popping'; balloonBtn.classList.add('active');
+  showBigMsg('🎈 Pop away!', '#FF6EC7', 0);
+}
+function stopBalloonGame() {
+  balloonGameActive = false;
+  balloonBtn.textContent = 'Balloon Pop!'; balloonBtn.classList.remove('active');
+}
+balloonBtn.addEventListener('click', () => { if (balloonGameActive) stopBalloonGame(); else startBalloonGame(); });
+
+function updateAndDrawBalloons() {
+  if (balloonGameActive && Math.random() < 0.04) spawnBalloon();
+  balloons.forEach(b => { b.y += b.vy; b.wob += 0.04; b.x += Math.sin(b.wob) * 0.9; });
+  balloons = balloons.filter(b => b.y + b.r > -60);
+  balloons.forEach(b => {
+    ctx.save();
+    ctx.shadowColor = b.color; ctx.shadowBlur = 16; ctx.fillStyle = b.color;
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y, b.r * 0.85, b.r, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y + b.r);
+    ctx.lineTo(b.x, b.y + b.r + 22);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+function tryPopBalloons(x, y) {
+  if (!balloonGameActive) return;
+  balloons = balloons.filter(b => {
+    if (distPx(x, y, b.x, b.y) < b.r + 16) {
+      burst(b.x, b.y, [b.color, '#fff'], 26, 3, { gravity: 0.1 });
+      return false;
+    }
+    return true;
+  });
+}
+
+// ---------------- reaction time game ----------------
+let reactionGameActive = false;
+let reactionRound = 0;
+let reactionTotalRounds = 5;
+let reactionTimes = [];
+let reactionTarget = null; // {x, y, r, spawnTime}
+let reactionWaiting = false; // true = waiting for random delay before next spawn
+let reactionTimeoutHandle = null;
+let reactionMissTimeoutHandle = null;
+
+function reactionRating(avgMs) {
+  if (avgMs < 350) return { text: '⚡ LIGHTNING FAST!', color: '#FFD700' };
+  if (avgMs < 550) return { text: '🔥 Quick reflexes!', color: '#FF6EC7' };
+  if (avgMs < 800) return { text: '👍 Pretty good!', color: '#00E5FF' };
+  return { text: '🐢 Keep practicing!', color: '#7CFC00' };
+}
+
+function scheduleNextReactionTarget() {
+  reactionWaiting = true;
+  reactionTarget = null;
+  const delay = 800 + Math.random() * 1800;
+  clearTimeout(reactionTimeoutHandle);
+  reactionTimeoutHandle = setTimeout(() => {
+    if (!reactionGameActive) return;
+    reactionWaiting = false;
+    reactionTarget = {
+      x: 80 + Math.random() * (canvasEl.width - 160),
+      y: 100 + Math.random() * (canvasEl.height - 260),
+      r: 42,
+      spawnTime: Date.now()
+    };
+    clearTimeout(reactionMissTimeoutHandle);
+    reactionMissTimeoutHandle = setTimeout(() => {
+      if (!reactionGameActive || !reactionTarget) return;
+      reactionTimes.push(1800); // counted as a slow miss
+      reactionTarget = null;
+      showBigMsg('Missed it!', '#FF6EC7', 300);
+      advanceReactionRound();
+    }, 1800);
+  }, delay);
+}
+
+function advanceReactionRound() {
+  reactionRound++;
+  if (reactionRound >= reactionTotalRounds) {
+    endReactionGame();
+  } else {
+    scheduleNextReactionTarget();
+  }
+}
+
+function startReactionGame() {
+  stopBalloonGame(); endStarGame(); scoreHud.style.display = 'none';
+  reactionGameActive = true;
+  reactionRound = 0;
+  reactionTimes = [];
+  reactionBtn.textContent = 'Stop Reaction Test';
+  reactionBtn.classList.add('active');
+  showBigMsg('Get ready...', '#00E5FF', 0);
+  scheduleNextReactionTarget();
+}
+function endReactionGame() {
+  reactionGameActive = false;
+  reactionTarget = null;
+  clearTimeout(reactionTimeoutHandle);
+  clearTimeout(reactionMissTimeoutHandle);
+  reactionBtn.textContent = 'Reaction Test!';
+  reactionBtn.classList.remove('active');
+  if (reactionTimes.length > 0) {
+    const avg = Math.round(reactionTimes.reduce((a,b) => a+b, 0) / reactionTimes.length);
+    const rating = reactionRating(avg);
+    showBigMsg(avg + 'ms avg — ' + rating.text, rating.color, 0);
+  }
+}
+reactionBtn.addEventListener('click', () => { if (reactionGameActive) endReactionGame(); else startReactionGame(); });
+
+function updateAndDrawReactionTarget() {
+  if (!reactionTarget) return;
+  const age = Date.now() - reactionTarget.spawnTime;
+  const pulse = 1 + Math.sin(age / 90) * 0.12;
+  ctx.beginPath();
+  ctx.fillStyle = '#FFD700';
+  ctx.shadowColor = '#FFD700';
+  ctx.shadowBlur = 30;
+  ctx.arc(reactionTarget.x, reactionTarget.y, reactionTarget.r * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 3;
+  ctx.arc(reactionTarget.x, reactionTarget.y, reactionTarget.r * pulse + 8, 0, Math.PI * 2);
+  ctx.stroke();
+}
+function tryHitReactionTarget(x, y) {
+  if (!reactionGameActive || !reactionTarget) return;
+  if (distPx(x, y, reactionTarget.x, reactionTarget.y) < reactionTarget.r + 16) {
+    const ms = Date.now() - reactionTarget.spawnTime;
+    reactionTimes.push(ms);
+    burst(reactionTarget.x, reactionTarget.y, ['#FFD700', '#fff', '#00E5FF'], 30, 3.5, { gravity: 0.05 });
+    clearTimeout(reactionMissTimeoutHandle);
+    showBigMsg(ms + 'ms!', '#FFD700', 300);
+    reactionTarget = null;
+    advanceReactionRound();
+  }
+}
+
+// ---------------- gesture classification ----------------
+function classifyGesture(landmarks) {
+  const wrist = landmarks[0];
+  const refDist = distance(wrist, landmarks[9]);
+  const ratio = (i) => distance(wrist, landmarks[i]) / (refDist || 1);
+  const rIndex = ratio(8), rMiddle = ratio(12), rRing = ratio(16), rPinky = ratio(20), rThumb = ratio(4);
+  const curled = [rIndex, rMiddle, rRing, rPinky].filter(r => r < 1.3).length;
+
+  if (rIndex > 1.4 && rMiddle < 1.3 && rRing < 1.3 && rPinky < 1.3) return { label: 'Pointing ☝️', type: 'point', color: '#00E5FF' };
+  if (rIndex > 1.4 && rMiddle > 1.4 && rRing < 1.3 && rPinky < 1.3) return { label: 'Peace ✌️', type: 'peace', color: '#7CFC00' };
+  if (rThumb > 1.5 && rIndex < 1.3 && rMiddle < 1.3 && rRing < 1.3 && rPinky < 1.3) return { label: 'Thumbs Up 👍', type: 'thumbsup', color: '#FFD700' };
+  if (curled >= 4) return { label: 'Fist ✊', type: 'fist', color: '#FF6EC7' };
+  if (curled <= 1) return { label: 'Open Hand 🖐️', type: 'open', color: '#00E5FF' };
+  return { label: 'Partial', type: 'partial', color: '#8ab4ff' };
+}
+
+let lastBigLabel = '', lastBigTime = 0;
+function showBigMsg(text, color, cooldown) {
+  const now = Date.now();
+  if (text === lastBigLabel && now - lastBigTime < (cooldown === 0 ? 0 : (cooldown || 900))) return;
+  lastBigLabel = text; lastBigTime = now;
+  bigMsgEl.textContent = text;
+  bigMsgEl.style.color = color;
+  bigMsgEl.classList.add('show');
+  clearTimeout(bigMsgEl._timeout);
+  bigMsgEl._timeout = setTimeout(() => bigMsgEl.classList.remove('show'), 700);
+}
+
+// ---------------- stretchy elastic energy beam between two hands ----------------
+let beamPulse = 0;
+let beamMaxDist = 0; // tracks how far it's been stretched this "hold"
+let beamSnapped = false;
+let lastSnapTime = 0;
+const BEAM_SNAP_DISTANCE = 780; // px — how far apart hands must get to snap the beam
+const BEAM_MIN_DISTANCE = 40;
+
+function drawEnergyBeam(p1, p2) {
+  const dPx = distPx(p1.x, p1.y, p2.x, p2.y);
+
+  // SNAP check — stretched too far, beam breaks with a burst
+  if (dPx > BEAM_SNAP_DISTANCE) {
+    if (!beamSnapped && Date.now() - lastSnapTime > 900) {
+      beamSnapped = true;
+      lastSnapTime = Date.now();
+      const midX = (p1.x + p2.x) / 2, midY = (p1.y + p2.y) / 2;
+      burst(p1.x, p1.y, ['#00E5FF', '#fff', '#B388FF'], 30, 4, { gravity: 0.03, decay: 0.02 });
+      burst(p2.x, p2.y, ['#00E5FF', '#fff', '#B388FF'], 30, 4, { gravity: 0.03, decay: 0.02 });
+      burst(midX, midY, ['#00E5FF', '#fff'], 50, 6, { gravity: 0.02, decay: 0.015 });
+      showBigMsg('⚡ SNAP!', '#00E5FF', 0);
+    }
+    return; // beam doesn't render while over-stretched (it "broke")
+  }
+  beamSnapped = false;
+
+  beamPulse += 0.15;
+  const stretchT = Math.max(0, Math.min(1, (dPx - BEAM_MIN_DISTANCE) / (BEAM_SNAP_DISTANCE - BEAM_MIN_DISTANCE)));
+  const closeness = 1 - stretchT; // 1 = hands together, 0 = maxed out stretch
+
+  const midX = (p1.x + p2.x) / 2, midY = (p1.y + p2.y) / 2;
+  const dx = p2.x - p1.x, dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len; // perpendicular unit vector
+
+  // elastic wobble: amplitude grows as it's stretched further, like a rubber band
+  const amplitude = 6 + stretchT * 55;
+  const waveFreq = 3 + stretchT * 4;
+  const segments = 40;
+
+  ctx.beginPath();
+  ctx.moveTo(p1.x, p1.y);
+  for (let i = 1; i < segments; i++) {
+    const t = i / segments;
+    const bx = p1.x + dx * t, by = p1.y + dy * t;
+    const wave = Math.sin(t * Math.PI * waveFreq + beamPulse) * amplitude * Math.sin(t * Math.PI); // tapers to 0 at ends
+    ctx.lineTo(bx + nx * wave, by + ny * wave);
+  }
+  ctx.lineTo(p2.x, p2.y);
+
+  const hue = 190 + stretchT * 100; // cyan -> pink/purple as it stretches
+  ctx.strokeStyle = `hsla(${hue}, 100%, 65%, ${0.55 + closeness * 0.4})`;
+  ctx.lineWidth = 2 + closeness * 5 + Math.sin(beamPulse * 2) * 1.5;
+  ctx.shadowColor = `hsl(${hue}, 100%, 60%)`;
+  ctx.shadowBlur = 20 + stretchT * 15;
+  ctx.stroke();
+
+  // second thinner glowing core line
+  ctx.beginPath();
+  ctx.moveTo(p1.x, p1.y);
+  for (let i = 1; i < segments; i++) {
+    const t = i / segments;
+    const bx = p1.x + dx * t, by = p1.y + dy * t;
+    const wave = Math.sin(t * Math.PI * waveFreq + beamPulse) * amplitude * Math.sin(t * Math.PI);
+    ctx.lineTo(bx + nx * wave, by + ny * wave);
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // traveling energy orbs pulsing along the beam
+  for (let k = 0; k < 3; k++) {
+    const ot = ((beamPulse * 0.4 + k / 3) % 1);
+    const ox = p1.x + dx * ot;
+    const oy = p1.y + dy * ot;
+    const owave = Math.sin(ot * Math.PI * waveFreq + beamPulse) * amplitude * Math.sin(ot * Math.PI);
+    ctx.beginPath();
+    ctx.fillStyle = `hsl(${hue}, 100%, 75%)`;
+    ctx.shadowColor = `hsl(${hue}, 100%, 60%)`;
+    ctx.shadowBlur = 14;
+    ctx.arc(ox + nx * owave, oy + ny * owave, 4 + closeness * 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (Math.random() < 0.5) {
+    addParticle(midX + (Math.random()-0.5)*30, midY + (Math.random()-0.5)*30, `hsl(${hue}, 100%, 65%)`, { decay: 0.06, size: 2 });
+  }
+
+  if (stretchT > 0.85 && Math.random() < 0.15) {
+    showBigMsg('🔥 Stretching it!', '#B388FF', 400);
+  }
+}
+
+// per-hand state
+const handStates = [{}, {}];
+let lastThumbsUpTime = 0, lastPeaceTime = 0, clapArmed = false, lastClapTime = 0;
+
+function onResults(results) {
+  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+
+  drawStrokes();
+  updateAndDrawStars();
+  updateAndDrawBalloons();
+  updateAndDrawReactionTarget();
+  updateAndDrawBalls();
+  updateAndDrawParticles();
+
+  const numHands = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
+  handCountEl.textContent = numHands;
+  let palmPoints = [];
+
+  if (numHands > 0) {
+    let bestGesture = null;
+    let primaryIndexTip = null;
+
+    results.multiHandLandmarks.forEach((landmarks, handIndex) => {
+      const state = handStates[handIndex] || (handStates[handIndex] = {});
+
+      FINGER_CONNECTIONS.forEach((chain, fIdx) => {
+        ctx.strokeStyle = FINGER_COLORS[fIdx];
+        ctx.lineWidth = 3;
+        ctx.shadowColor = FINGER_COLORS[fIdx];
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        for (let i = 0; i < chain.length; i++) {
+          const pt = landmarks[chain[i]];
+          const x = pt.x * canvasEl.width, y = pt.y * canvasEl.height;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      });
+      landmarks.forEach((pt) => {
+        ctx.beginPath();
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowBlur = 4;
+        ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 3, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      const g = classifyGesture(landmarks);
+      if (!bestGesture || (g.type !== 'partial' && bestGesture.type === 'partial')) bestGesture = g;
+
+      const indexTip = landmarks[8];
+      const ix = indexTip.x * canvasEl.width, iy = indexTip.y * canvasEl.height;
+      const palm = landmarks[9];
+      const px = palm.x * canvasEl.width, py = palm.y * canvasEl.height;
+      palmPoints.push({ x: px, y: py });
+      if (handIndex === 0) primaryIndexTip = { x: ix, y: iy };
+
+      // catch/pop with any fingertip or palm
+      [4,8,12,16,20,0,9].forEach(idx => {
+        const p = landmarks[idx];
+        const x = p.x * canvasEl.width, y = p.y * canvasEl.height;
+        tryCatchStars(x, y);
+        tryPopBalloons(x, y);
+        tryHitReactionTarget(x, y);
+      });
+
+      // drawing
+      if (g.type === 'point') {
+        drawColorTimer++;
+        if (drawColorTimer % 40 === 0) drawColorIdx = (drawColorIdx + 1) % RAINBOW.length;
+        if (!currentStroke || state.wasDrawing === false) { currentStroke = []; strokes.push(currentStroke); }
+        currentStroke.push({ x: ix, y: iy, color: RAINBOW[drawColorIdx] });
+        addParticle(ix, iy, RAINBOW[drawColorIdx], { decay: 0.05, size: 2 });
+        state.wasDrawing = true;
+      } else {
+        state.wasDrawing = false;
+        // rainbow idle trail when hand open and not pointing/fisting
+        if (g.type === 'open') addTrail(ix, iy);
+      }
+
+      // grab & throw
+      if (g.type === 'fist') {
+        if (state.heldBallIdx === undefined || state.heldBallIdx === null) {
+          balls.forEach((b, bi) => {
+            if (!b.held && distPx(px, py, b.x, b.y) < 70) { b.held = true; state.heldBallIdx = bi; }
+          });
+        }
+        if (state.heldBallIdx !== undefined && state.heldBallIdx !== null && balls[state.heldBallIdx]) {
+          const b = balls[state.heldBallIdx];
+          if (state.prevPalm) { b.vx = (px - state.prevPalm.x) * 1.2; b.vy = (py - state.prevPalm.y) * 1.2; }
+          b.x = px; b.y = py;
+        }
+      } else {
+        if (state.heldBallIdx !== undefined && state.heldBallIdx !== null && balls[state.heldBallIdx]) balls[state.heldBallIdx].held = false;
+        state.heldBallIdx = null;
+      }
+      state.prevPalm = { x: px, y: py };
+
+      if (g.type === 'peace' && Date.now() - lastPeaceTime > 1000) {
+        lastPeaceTime = Date.now();
+        burst(px, py, RAINBOW, 40, 3, { gravity: 0.15 });
+        showBigMsg('✌️ Confetti!', '#7CFC00');
+      }
+      if (g.type === 'thumbsup' && Date.now() - lastThumbsUpTime > 1200) {
+        lastThumbsUpTime = Date.now();
+        burst(px, py, ['#FFD700', '#FF6EC7', '#00E5FF', '#fff'], 60, 4, { gravity: 0.08 });
+        strokes = []; currentStroke = null;
+        showBigMsg('👍 Boom! Cleared', '#FFD700');
+      }
+    });
+
+    if (bestGesture) gestureEl.textContent = bestGesture.label;
+    if (primaryIndexTip) updateAndDrawBuddy(primaryIndexTip.x, primaryIndexTip.y);
+
+    if (palmPoints.length === 2) {
+      const d = distPx(palmPoints[0].x, palmPoints[0].y, palmPoints[1].x, palmPoints[1].y);
+      drawEnergyBeam(palmPoints[0], palmPoints[1]);
+      if (d < 60) { clapArmed = true; }
+      else if (clapArmed && d > 220 && Date.now() - lastClapTime > 800) {
+        lastClapTime = Date.now(); clapArmed = false;
+        const cx = (palmPoints[0].x + palmPoints[1].x) / 2, cy = (palmPoints[0].y + palmPoints[1].y) / 2;
+        burst(cx, cy, ['#fff', '#00E5FF', '#FF6EC7', '#FFD700'], 90, 5, { gravity: 0.03, decay: 0.012 });
+        impulseBallsFrom(cx, cy, 26);
+        showBigMsg('👏 SHOCKWAVE!', '#00E5FF', 0);
+      }
+    } else { clapArmed = false; }
+  } else {
+    gestureEl.textContent = '-';
+    handStates[0].heldBallIdx = null;
+    handStates[1].heldBallIdx = null;
+    clapArmed = false;
+    lastTrailPos = null;
+  }
+}
+
+resetBtn.addEventListener('click', () => {
+  strokes = []; currentStroke = null; particles = []; stars = []; balloons = [];
+  spawnBalls(4);
+  endReactionGame();
+});
+
+const hands = new Hands({
+  locateFile: function(file) { return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + file; }
+});
+hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.55, minTrackingConfidence: 0.55 });
+hands.onResults(onResults);
+
+async function start() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+    videoEl.srcObject = stream;
+    await videoEl.play();
+    statusEl.textContent = 'Ready! Show your hand ✨';
+    const camera = new Camera(videoEl, {
+      onFrame: async () => { await hands.send({ image: videoEl }); },
+      width: 1280, height: 720
+    });
+    camera.start();
+  } catch (err) {
+    statusEl.textContent = 'Camera access denied or unavailable: ' + err.message;
+    console.error(err);
+  }
+}
+start();
+</script>
+</body>
+</html>
